@@ -1,17 +1,30 @@
-/* sw.js - Guarda en el navegador la página y los archivos que el estudiante pide,
-   para que "Mi Ruta de Programación" abra rápido y también sin internet.
-   - Página y rutas.json: se muestran al instante desde lo guardado y se actualizan en segundo plano.
-   - Archivos de /recursos/ (PDF y videos): se usan desde lo guardado si ya están.
-   Si cambias los PDF después de publicar, cambia el número de VERSION (por ejemplo v2). */
-const VERSION = "v1";
+/* sw.js - Guarda en el navegador la página, rutas.json y todos los PDF de /recursos/
+   para que "Mi Ruta de Programación" abra rápido y funcione sin internet. */
+const VERSION = "v2";
 const CACHE = "mi-ruta-gh-" + VERSION;          // debe ser igual al de index.html
 const BASE = new URL("./", self.location.href).href;
-const INICIO = [BASE, BASE + "index.html", BASE + "rutas.json"];
+
+const PDFS = [
+  "R1.pdf", "R2.pdf", "R3.pdf", "R4.pdf", "R5.pdf",
+  "R6.pdf", "R7.pdf", "R8.pdf", "R9.pdf", "R10.pdf", "R10_extra.pdf",
+  "R11.pdf", "R12.pdf", "R13.pdf", "R14.pdf", "R15.pdf",
+  "R16.pdf", "R17.pdf", "R17_extra.pdf", "R18.pdf", "R19.pdf", "R20.pdf"
+].map((archivo) => BASE + "recursos/" + archivo);
+
+const PRECACHE = [BASE, BASE + "index.html", BASE + "rutas.json", ...PDFS];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(CACHE)
-      .then((c) => Promise.all(INICIO.map((u) => fetch(u, { cache: "reload" }).then((r) => r.ok && c.put(u, r)).catch(() => {}))))
+      .then((c) =>
+        Promise.all(
+          PRECACHE.map((u) =>
+            fetch(u, { cache: "reload" })
+              .then((r) => r.ok && c.put(u, r))
+              .catch(() => {})
+          )
+        )
+      )
       .then(() => self.skipWaiting()),
   );
 });
@@ -19,7 +32,13 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys()
-      .then((claves) => Promise.all(claves.filter((k) => k.startsWith("mi-ruta-gh-") && k !== CACHE).map((k) => caches.delete(k))))
+      .then((claves) =>
+        Promise.all(
+          claves
+            .filter((k) => k.startsWith("mi-ruta-gh-") && k !== CACHE)
+            .map((k) => caches.delete(k))
+        )
+      )
       .then(() => self.clients.claim()),
   );
 });
@@ -49,8 +68,6 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET" || url.origin !== self.location.origin || !req.url.startsWith(BASE)) return;
 
   const esRecurso = req.url.startsWith(BASE + "recursos/");
-  // Solo la página de inicio se trata como "página"; abrir un PDF o un video en otra pestaña
-  // también es una navegación, pero debe devolver ese archivo y no la página de inicio.
   const esPagina = req.mode === "navigate" && !esRecurso;
   const pidePedazo = req.headers.has("range");
 
