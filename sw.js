@@ -1,7 +1,7 @@
-/* sw.js - Instalación en < 1 s, precarga paralela en lotes de 3 sin pausas
-   muertas y cancelación inmediata (AbortController) al abrir un PDF. */
-const VERSION = "v10";
-const CACHE = "mi-ruta-gh-" + VERSION;          // debe ser igual al de index.html
+/* sw.js - Actualización independiente (solo SV): conserva caché v9,
+   corrige rutas /Prototipo/recursos/ al vuelo y precarga PDFs + videos MP4. */
+const SW_REVISION = "2026-12-05-v11";
+const CACHE = "mi-ruta-gh-v9";                  // mantiene compatibilidad con index.html
 const BASE = new URL("./", self.location.href).href;
 
 const INICIO = [BASE, BASE + "index.html", BASE + "rutas.json"];
@@ -12,6 +12,12 @@ const PDFS = [
   "R11.pdf", "R12.pdf", "R13.pdf", "R14.pdf", "R15.pdf",
   "R16.pdf", "R17.pdf", "R17_extra.pdf", "R18.pdf", "R19.pdf", "R20.pdf"
 ].map((archivo) => BASE + "recursos/" + archivo);
+
+const VIDEOS = [
+  "R11-1.mp4", "R11-2.mp4", "R11-3.mp4"
+].map((archivo) => BASE + "recursos/" + archivo);
+
+const RECURSOS = [...PDFS, ...VIDEOS];
 
 let descargasUsuario = 0;
 let controladorPrecarga = null;
@@ -25,18 +31,18 @@ const esperarTurnoUsuario = () => new Promise((resolve) => {
   }, 150);
 });
 
-async function precargarPDFs() {
+async function precargarRecursos() {
   const c = await caches.open(CACHE);
   const tamLote = 3;
   let i = 0;
-  while (i < PDFS.length) {
+  while (i < RECURSOS.length) {
     if (descargasUsuario > 0) {
       await esperarTurnoUsuario();
       continue;
     }
     const lote = [];
-    while (lote.length < tamLote && i < PDFS.length) {
-      const u = PDFS[i++];
+    while (lote.length < tamLote && i < RECURSOS.length) {
+      const u = RECURSOS[i++];
       if (!(await c.match(u))) lote.push(u);
     }
     if (lote.length === 0) continue;
@@ -80,7 +86,7 @@ self.addEventListener("activate", (event) => {
         .map((k) => caches.delete(k))
     );
     await self.clients.claim();
-    await precargarPDFs();
+    await precargarRecursos();
   })());
 });
 
@@ -111,18 +117,25 @@ async function conRango(req, guardado, esVideo) {
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   const url = new URL(req.url);
-  if (req.method !== "GET" || url.origin !== self.location.origin || !req.url.startsWith(BASE)) return;
+  if (req.method !== "GET" || url.origin !== self.location.origin) return;
 
-  const esRecurso = req.url.startsWith(BASE + "recursos/");
+  // Normaliza /Prototipo/recursos/archivo -> BASE + recursos/archivo
+  const matchRecurso = url.pathname.match(/\/(?:Prototipo\/)?recursos\/([^/]+)$/i);
+  const esRecurso = Boolean(matchRecurso);
   const pathMin = url.pathname.toLowerCase();
   const esPdf = esRecurso && pathMin.endsWith(".pdf");
   const esVideo = esRecurso && pathMin.endsWith(".mp4");
   const esPagina = req.mode === "navigate" && !esRecurso;
   const pidePedazo = req.headers.has("range");
 
+  if (!esRecurso && !req.url.startsWith(BASE)) return;
+
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);
-    const clave = esPagina ? BASE : req.url.split("#")[0];
+    const clave = esRecurso
+      ? BASE + "recursos/" + decodeURIComponent(matchRecurso[1])
+      : (esPagina ? BASE : req.url.split("#")[0]);
+
     const guardado = (await cache.match(clave)) || (esPagina ? await cache.match(BASE + "index.html") : undefined);
 
     if (esRecurso) {
@@ -143,13 +156,10 @@ self.addEventListener("fetch", (event) => {
       descargasUsuario++;
       if (controladorPrecarga) controladorPrecarga.abort();
       try {
-        const res = await fetch(req);
-        if (res.status === 200 && !pidePedazo) {
+        const res = await fetch(clave);
+        if (res.status === 200) {
           await cache.put(clave, res.clone());
-        } else if (esVideo && pidePedazo) {
-          event.waitUntil(
-            fetch(clave).then((r) => r.ok && cache.put(clave, r)).catch(() => {})
-          );
+          if (esVideo || pidePedazo) return conRango(req, res, esVideo);
         }
         return res;
       } catch (e) {
