@@ -1,6 +1,6 @@
-/* sw.js - Transmisión directa (zero-copy) para PDF y precarga equilibrada
-   en lotes de 2 para no saturar la conexión al abrir recursos. */
-const VERSION = "v7";
+/* sw.js - Instalación en < 1 s, prioridad total al abrir PDF (AbortController)
+   y guardado en segundo plano de uno en uno sin saturar la red. */
+const VERSION = "v9";
 const CACHE = "mi-ruta-gh-" + VERSION;          // debe ser igual al de index.html
 const BASE = new URL("./", self.location.href).href;
 
@@ -13,12 +13,39 @@ const PDFS = [
   "R16.pdf", "R17.pdf", "R17_extra.pdf", "R18.pdf", "R19.pdf", "R20.pdf"
 ].map((archivo) => BASE + "recursos/" + archivo);
 
-const VIDEOS = [
-  "R11-1.mp4", "R11-2.mp4", "R11-3.mp4"
-].map((archivo) => BASE + "recursos/" + archivo);
+let descargasUsuario = 0;
+let controladorPrecarga = null;
 
-const RECURSOS = [...PDFS, ...VIDEOS];
+const esperarTurnoUsuario = () => new Promise((resolve) => {
+  const revisar = () => {
+    if (descargasUsuario === 0) setTimeout(resolve, 1200);
+    else setTimeout(revisar, 200);
+  };
+  revisar();
+});
 
+async function precargarPDFs() {
+  const c = await caches.open(CACHE);
+  let i = 0;
+  while (i < PDFS.length) {
+    const u = PDFS[i];
+    if (await c.match(u)) { i++; continue; }
+    await esperarTurnoUsuario();
+    controladorPrecarga = new AbortController();
+    try {
+      const r = await fetch(u, { signal: controladorPrecarga.signal });
+      if (r.ok) await c.put(u, r);
+      i++;
+    } catch (e) {
+      if (e && e.name === "AbortError") continue;
+      i++;
+    } finally {
+      controladorPrecarga = null;
+    }
+  }
+}
+
+// Fase 1: Solo guarda index.html y rutas.json (~16 KB) -> instala en < 1 segundo
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
     const c = await caches.open(CACHE);
@@ -32,6 +59,7 @@ self.addEventListener("install", (event) => {
   })());
 });
 
+// Fase 2: Limpia cachés viejas, toma control al instante y precarga PDFs sin estorbar
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
     const claves = await caches.keys();
@@ -41,21 +69,7 @@ self.addEventListener("activate", (event) => {
         .map((k) => caches.delete(k))
     );
     await self.clients.claim();
-
-    const c = await caches.open(CACHE);
-    const tamLote = 2;
-    for (let i = 0; i < RECURSOS.length; i += tamLote) {
-      const lote = RECURSOS.slice(i, i + tamLote);
-      await Promise.all(
-        lote.map(async (u) => {
-          if (await c.match(u)) return;
-          try {
-            const r = await fetch(u);
-            if (r.ok) await c.put(u, r);
-          } catch (e) {}
-        })
-      );
-    }
+    await precargarPDFs();
   })());
 });
 
@@ -101,6 +115,7 @@ self.addEventListener("fetch", (event) => {
     const guardado = (await cache.match(clave)) || (esPagina ? await cache.match(BASE + "index.html") : undefined);
 
     if (esRecurso) {
+      // Si ya está en caché: entrega inmediata por flujo directo (zero-copy)
       if (guardado) {
         if (esPdf) {
           return new Response(guardado.body, {
@@ -114,11 +129,25 @@ self.addEventListener("fetch", (event) => {
         if (esVideo || pidePedazo) return conRango(req, guardado, esVideo);
         return guardado;
       }
+
+      // Si aún no está en caché: cancela precarga en curso y descarga este archivo primero
+      descargasUsuario++;
+      if (controladorPrecarga) controladorPrecarga.abort();
       try {
         const res = await fetch(req);
-        if (res.status === 200 && !pidePedazo) cache.put(clave, res.clone());
+        if (res.status === 200 && !pidePedazo) {
+          await cache.put(clave, res.clone());
+        } else if (esVideo && pidePedazo) {
+          event.waitUntil(
+            fetch(clave).then((r) => r.ok && cache.put(clave, r)).catch(() => {})
+          );
+        }
         return res;
-      } catch (e) { return Response.error(); }
+      } catch (e) {
+        return Response.error();
+      } finally {
+        descargasUsuario = Math.max(0, descargasUsuario - 1);
+      }
     }
 
     const actualizar = fetch(req).then((res) => {
