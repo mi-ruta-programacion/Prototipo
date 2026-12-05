@@ -1,6 +1,6 @@
-/* sw.js - Guarda en el navegador la página, rutas.json y todos los PDF de /recursos/
-   para que "Mi Ruta de Programación" abra rápido y funcione sin internet. */
-const VERSION = "v2";
+/* sw.js - Descarga secuencialmente la página, rutas.json y los 22 PDF de /recursos/
+   para garantizar apertura completa sin conexión a internet. */
+const VERSION = "v3";
 const CACHE = "mi-ruta-gh-" + VERSION;          // debe ser igual al de index.html
 const BASE = new URL("./", self.location.href).href;
 
@@ -14,19 +14,16 @@ const PDFS = [
 const PRECACHE = [BASE, BASE + "index.html", BASE + "rutas.json", ...PDFS];
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(CACHE)
-      .then((c) =>
-        Promise.all(
-          PRECACHE.map((u) =>
-            fetch(u, { cache: "reload" })
-              .then((r) => r.ok && c.put(u, r))
-              .catch(() => {})
-          )
-        )
-      )
-      .then(() => self.skipWaiting()),
-  );
+  event.waitUntil((async () => {
+    const c = await caches.open(CACHE);
+    for (const u of PRECACHE) {
+      try {
+        const r = await fetch(u, { cache: "reload" });
+        if (r.ok) await c.put(u, r);
+      } catch (e) {}
+    }
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener("activate", (event) => {
@@ -43,7 +40,7 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-// Los videos se piden "por pedazos" (Range): se arma el pedazo desde el archivo guardado
+// Para videos MP4 pedidos por rangos de bytes
 async function conRango(req, guardado) {
   const m = /bytes=(\d*)-(\d*)/.exec(req.headers.get("range") || "");
   if (!m) return guardado;
@@ -68,6 +65,7 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET" || url.origin !== self.location.origin || !req.url.startsWith(BASE)) return;
 
   const esRecurso = req.url.startsWith(BASE + "recursos/");
+  const esPdf = esRecurso && url.pathname.toLowerCase().endsWith(".pdf");
   const esPagina = req.mode === "navigate" && !esRecurso;
   const pidePedazo = req.headers.has("range");
 
@@ -76,9 +74,21 @@ self.addEventListener("fetch", (event) => {
     const clave = esPagina ? BASE : req.url.split("#")[0];
     const guardado = (await cache.match(clave)) || (esPagina ? await cache.match(BASE + "index.html") : undefined);
 
-    // Recursos (PDF, videos): si ya están guardados se usan; si no, se piden a la red
     if (esRecurso) {
-      if (guardado) return pidePedazo ? conRango(req, guardado) : guardado;
+      if (guardado) {
+        if (esPdf) {
+          const blob = await guardado.blob();
+          return new Response(blob, {
+            status: 200,
+            headers: {
+              "Content-Type": "application/pdf",
+              "Content-Length": String(blob.size),
+              "Accept-Ranges": "none",
+            },
+          });
+        }
+        return pidePedazo ? conRango(req, guardado) : guardado;
+      }
       try {
         const res = await fetch(req);
         if (res.status === 200 && !pidePedazo) cache.put(clave, res.clone());
@@ -86,7 +96,6 @@ self.addEventListener("fetch", (event) => {
       } catch (e) { return Response.error(); }
     }
 
-    // Página y rutas.json: primero lo guardado (rápido) y se actualiza en segundo plano
     const actualizar = fetch(req).then((res) => {
       if (res.status === 200) cache.put(clave, res.clone());
       return res;
