@@ -1,6 +1,6 @@
-/* sw.js - Instalación en < 1 s, prioridad total al abrir PDF (AbortController)
-   y guardado en segundo plano de uno en uno sin saturar la red. */
-const VERSION = "v9";
+/* sw.js - Instalación en < 1 s, precarga paralela en lotes de 3 sin pausas
+   muertas y cancelación inmediata (AbortController) al abrir un PDF. */
+const VERSION = "v10";
 const CACHE = "mi-ruta-gh-" + VERSION;          // debe ser igual al de index.html
 const BASE = new URL("./", self.location.href).href;
 
@@ -17,35 +17,47 @@ let descargasUsuario = 0;
 let controladorPrecarga = null;
 
 const esperarTurnoUsuario = () => new Promise((resolve) => {
-  const revisar = () => {
-    if (descargasUsuario === 0) setTimeout(resolve, 1200);
-    else setTimeout(revisar, 200);
-  };
-  revisar();
+  const id = setInterval(() => {
+    if (descargasUsuario === 0) {
+      clearInterval(id);
+      resolve();
+    }
+  }, 150);
 });
 
 async function precargarPDFs() {
   const c = await caches.open(CACHE);
+  const tamLote = 3;
   let i = 0;
   while (i < PDFS.length) {
-    const u = PDFS[i];
-    if (await c.match(u)) { i++; continue; }
-    await esperarTurnoUsuario();
-    controladorPrecarga = new AbortController();
-    try {
-      const r = await fetch(u, { signal: controladorPrecarga.signal });
-      if (r.ok) await c.put(u, r);
-      i++;
-    } catch (e) {
-      if (e && e.name === "AbortError") continue;
-      i++;
-    } finally {
-      controladorPrecarga = null;
+    if (descargasUsuario > 0) {
+      await esperarTurnoUsuario();
+      continue;
     }
+    const lote = [];
+    while (lote.length < tamLote && i < PDFS.length) {
+      const u = PDFS[i++];
+      if (!(await c.match(u))) lote.push(u);
+    }
+    if (lote.length === 0) continue;
+
+    controladorPrecarga = new AbortController();
+    let abortado = false;
+    await Promise.all(
+      lote.map(async (u) => {
+        try {
+          const r = await fetch(u, { signal: controladorPrecarga.signal });
+          if (r.ok) await c.put(u, r);
+        } catch (e) {
+          if (e && e.name === "AbortError") abortado = true;
+        }
+      })
+    );
+    controladorPrecarga = null;
+    if (abortado) i = Math.max(0, i - tamLote);
   }
 }
 
-// Fase 1: Solo guarda index.html y rutas.json (~16 KB) -> instala en < 1 segundo
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
     const c = await caches.open(CACHE);
@@ -59,7 +71,6 @@ self.addEventListener("install", (event) => {
   })());
 });
 
-// Fase 2: Limpia cachés viejas, toma control al instante y precarga PDFs sin estorbar
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
     const claves = await caches.keys();
@@ -115,7 +126,6 @@ self.addEventListener("fetch", (event) => {
     const guardado = (await cache.match(clave)) || (esPagina ? await cache.match(BASE + "index.html") : undefined);
 
     if (esRecurso) {
-      // Si ya está en caché: entrega inmediata por flujo directo (zero-copy)
       if (guardado) {
         if (esPdf) {
           return new Response(guardado.body, {
@@ -130,7 +140,6 @@ self.addEventListener("fetch", (event) => {
         return guardado;
       }
 
-      // Si aún no está en caché: cancela precarga en curso y descarga este archivo primero
       descargasUsuario++;
       if (controladorPrecarga) controladorPrecarga.abort();
       try {
