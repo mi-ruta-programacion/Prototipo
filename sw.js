@@ -49,12 +49,15 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET" || url.origin !== self.location.origin || !req.url.startsWith(BASE)) return;
 
   const esRecurso = req.url.startsWith(BASE + "recursos/");
+  // Solo la página de inicio se trata como "página"; abrir un PDF o un video en otra pestaña
+  // también es una navegación, pero debe devolver ese archivo y no la página de inicio.
+  const esPagina = req.mode === "navigate" && !esRecurso;
   const pidePedazo = req.headers.has("range");
 
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);
-    const clave = req.mode === "navigate" ? BASE : req.url.split("#")[0];
-    const guardado = (await cache.match(clave)) || (req.mode === "navigate" ? await cache.match(BASE + "index.html") : undefined);
+    const clave = esPagina ? BASE : req.url.split("#")[0];
+    const guardado = (await cache.match(clave)) || (esPagina ? await cache.match(BASE + "index.html") : undefined);
 
     // Recursos (PDF, videos): si ya están guardados se usan; si no, se piden a la red
     if (esRecurso) {
