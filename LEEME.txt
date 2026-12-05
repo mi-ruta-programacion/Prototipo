@@ -1,0 +1,24 @@
+MI RUTA DE PROGRAMACIÓN - versión para publicar en GitHub Pages
+================================================================
+Esta carpeta es toda la página. No necesita instalar nada ni base de datos.
+
+PASOS
+1. Descomprime esta carpeta (Mi-Ruta-Publica) dentro de C:\GitHub.
+2. Copia estos dos elementos de tu proyecto DENTRO de Mi-Ruta-Publica:
+     Prototipo\public\rutas.json      (reemplaza el que viene aquí)
+     Prototipo\public\recursos        (la carpeta con los PDF y los videos;
+                                       reemplaza la carpeta recursos de aquí)
+3. En GitHub Desktop: File > Add local repository > elige Mi-Ruta-Publica >
+   "create a repository" > Create repository > escribe "Primera versión" >
+   Commit to main > Publish repository.
+   En la ventana de Publish, DESMARCA "Keep this code private" y pulsa Publish.
+4. En github.com abre tu repositorio > Settings > Pages >
+   Source: "Deploy from a branch" > Branch: main, carpeta "/ (root)" > Save.
+   A los 1 o 2 minutos arriba aparece el enlace de tu página:
+   https://TU-USUARIO.github.io/Mi-Ruta-Publica/
+
+NOTAS
+- GitHub rechaza archivos de más de 100 MB. Si algún video pesa más, no lo subas.
+- Si cambias un PDF después de publicar, abre sw.js y cambia VERSION = "v1" por "v2".
+- Abre la página con el enlace de GitHub (https). Si haces doble clic en index.html
+  no carga las rutas.

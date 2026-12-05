@@ -1,0 +1,2 @@
+Aquí van los PDF y videos de la página (R1.pdf, R2.pdf, ... R11-1.mp4, etc.).
+Copia aquí el contenido de la carpeta Prototipo\public\recursos.
