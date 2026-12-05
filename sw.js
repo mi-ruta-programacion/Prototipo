@@ -1,6 +1,6 @@
-/* sw.js - Descarga secuencialmente la página, rutas.json y los 22 PDF de /recursos/
-   para garantizar apertura completa sin conexión a internet. */
-const VERSION = "v3";
+/* sw.js - Descarga en lotes la página, rutas.json y los 22 PDF de /recursos/
+   y solo activa la caché cuando los 25 archivos están guardados. */
+const VERSION = "v4";
 const CACHE = "mi-ruta-gh-" + VERSION;          // debe ser igual al de index.html
 const BASE = new URL("./", self.location.href).href;
 
@@ -16,11 +16,16 @@ const PRECACHE = [BASE, BASE + "index.html", BASE + "rutas.json", ...PDFS];
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
     const c = await caches.open(CACHE);
-    for (const u of PRECACHE) {
-      try {
-        const r = await fetch(u, { cache: "reload" });
-        if (r.ok) await c.put(u, r);
-      } catch (e) {}
+    const tamLote = 4;
+    for (let i = 0; i < PRECACHE.length; i += tamLote) {
+      const lote = PRECACHE.slice(i, i + tamLote);
+      await Promise.all(
+        lote.map(async (u) => {
+          const r = await fetch(u, { cache: "reload" });
+          if (!r.ok) throw new Error("No se pudo descargar: " + u);
+          await c.put(u, r);
+        })
+      );
     }
     await self.skipWaiting();
   })());
@@ -40,7 +45,6 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-// Para videos MP4 pedidos por rangos de bytes
 async function conRango(req, guardado) {
   const m = /bytes=(\d*)-(\d*)/.exec(req.headers.get("range") || "");
   if (!m) return guardado;
