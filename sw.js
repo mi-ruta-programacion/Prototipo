@@ -1,6 +1,6 @@
-/* sw.js - Activación instantánea (< 1 s) y precarga paralela en lotes de 6
-   para los 22 PDF y 3 videos MP4 de /recursos/. */
-const VERSION = "v6";
+/* sw.js - Transmisión directa (zero-copy) para PDF y precarga equilibrada
+   en lotes de 2 para no saturar la conexión al abrir recursos. */
+const VERSION = "v7";
 const CACHE = "mi-ruta-gh-" + VERSION;          // debe ser igual al de index.html
 const BASE = new URL("./", self.location.href).href;
 
@@ -19,7 +19,6 @@ const VIDEOS = [
 
 const RECURSOS = [...PDFS, ...VIDEOS];
 
-// Fase 1: Solo guarda HTML y rutas.json en install para activar en menos de 1 segundo
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
     const c = await caches.open(CACHE);
@@ -33,7 +32,6 @@ self.addEventListener("install", (event) => {
   })());
 });
 
-// Fase 2: Toma control inmediato de la página y descarga PDFs/videos en lotes de 6
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
     const claves = await caches.keys();
@@ -45,7 +43,7 @@ self.addEventListener("activate", (event) => {
     await self.clients.claim();
 
     const c = await caches.open(CACHE);
-    const tamLote = 6;
+    const tamLote = 2;
     for (let i = 0; i < RECURSOS.length; i += tamLote) {
       const lote = RECURSOS.slice(i, i + tamLote);
       await Promise.all(
@@ -64,13 +62,13 @@ self.addEventListener("activate", (event) => {
 async function conRango(req, guardado, esVideo) {
   const m = /bytes=(\d*)-(\d*)/.exec(req.headers.get("range") || "");
   const tipo = esVideo ? "video/mp4" : (guardado.headers.get("Content-Type") || "application/octet-stream");
-  const blob = await guardado.blob();
   if (!m) {
-    return new Response(blob, {
+    return new Response(guardado.body, {
       status: 200,
-      headers: { "Content-Type": tipo, "Content-Length": String(blob.size) },
+      headers: { "Content-Type": tipo },
     });
   }
+  const blob = await guardado.blob();
   const total = blob.size;
   const ini = m[1] === "" ? Math.max(total - Number(m[2]), 0) : Number(m[1]);
   const fin = m[1] === "" || m[2] === "" ? total - 1 : Math.min(Number(m[2]), total - 1);
@@ -105,12 +103,10 @@ self.addEventListener("fetch", (event) => {
     if (esRecurso) {
       if (guardado) {
         if (esPdf) {
-          const blob = await guardado.blob();
-          return new Response(blob, {
+          return new Response(guardado.body, {
             status: 200,
             headers: {
               "Content-Type": "application/pdf",
-              "Content-Length": String(blob.size),
               "Accept-Ranges": "none",
             },
           });
