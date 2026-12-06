@@ -103,6 +103,7 @@ legend{float:left;width:100%;padding:0;margin-bottom:10px;font-size:14px;font-we
 .resumen .b{margin:10px 0 0;font-size:14px;line-height:1.55;color:var(--suave)}
 .guardar{margin-top:18px;padding:14px 16px;border-radius:16px;background:var(--lila);font-size:13px;line-height:1.5}
 .guardar button{margin-top:8px;height:42px;font-size:13px;padding:0 20px}
+.tarjeta p.todo{margin:14px 0 0;font-size:12.5px}
 .aviso{display:none;margin:0 0 16px;padding:10px 14px;border-radius:12px;background:#fff3cd;color:#5c4a00;font-size:13px}
 .aviso.on{display:block}
 .msg{margin:30px 0;color:var(--suave);font-size:15px}
@@ -203,7 +204,7 @@ legend{float:left;width:100%;padding:0;margin-bottom:10px;font-size:14px;font-we
     return fetch("rutas.json").then(function (r) {
       if (!r.ok) throw new Error("HTTP " + r.status);
       return r.json();
-    }).then(function (d) { datos = d; errorDatos = false; render(); })
+    }).then(function (d) { datos = d; errorDatos = false; render(); setTimeout(guardarTodo, 1200); })
       .catch(function () { errorDatos = true; render(); });
   }
 
@@ -239,7 +240,7 @@ legend{float:left;width:100%;padding:0;margin-bottom:10px;font-size:14px;font-we
         return '<div class="paso ' + p[2] + '"><span class="n">' + p[0] + '</span><span class="ic" aria-hidden="true">' + p[1] + '</span><span class="t">' + p[3] + "</span></div>";
       }).join("") + '</div><div class="tarjeta"><div class="kicker">Tu punto de partida</div>' +
       "<h2>Guía independiente con recursos de Colombia Programa</h2><p>Descubre una ruta para empezar a programar, paso a paso.</p>" +
-      '<a class="btn" href="#/cuestionario">Empezar</a></div></section>' + perfil("inicio") + "</div>";
+      '<a class="btn" href="#/cuestionario">Empezar</a>' + (DESDE_ARCHIVO ? "" : '<p class="todo" id="estadoTodo" role="status"></p>') + '</div></section>' + perfil("inicio") + "</div>";
   }
 
   function vistaCuestionario() {
@@ -297,9 +298,9 @@ legend{float:left;width:100%;padding:0;margin-bottom:10px;font-size:14px;font-we
     });
     return Object.keys(s);
   }
-  // Al mostrar una ruta con internet, sus archivos se guardan solos en este dispositivo.
-  // En modo automático no se bajan archivos de más de 20 MB (videos): esos quedan para el botón.
-  var MAX_AUTO = 20 * 1024 * 1024, textoGuardar = "", guardadaLlave = "", guardando = false;
+  // Al mostrar una ruta con internet, sus archivos se guardan solos en este dispositivo (PDF y videos).
+  // MAX_AUTO es el tamaño máximo que se guarda solo; GitHub no permite archivos de más de 100 MB, así que en la práctica se guarda todo.
+  var MAX_AUTO = 200 * 1024 * 1024, textoGuardar = "", guardadaLlave = "", guardando = false;
   function llaveRuta() {
     var c = datos && datos.claves, r = estado.respuestas;
     return c ? [c.objetivo[r.objetivo], c.conocimiento[r.conocimiento], c.dispositivo[r.dispositivo], c.internet[r.internet]].join("|") : "";
@@ -310,6 +311,7 @@ legend{float:left;width:100%;padding:0;margin-bottom:10px;font-size:14px;font-we
   }
   function guardarRuta(auto) {
     var ruta = buscarRuta(); if (!ruta || guardando) return;
+    if (auto && todoEnCurso) { mostrarGuardar("Se están guardando todos los archivos en segundo plano. Puede tardar unos minutos; deja la página abierta."); return; }
     var btn = document.getElementById("btnGuardar");
     if (!window.caches) { mostrarGuardar("Este navegador no permite guardar archivos. Prueba con Chrome, Edge o Firefox."); return; }
     var lista = archivosLocales(ruta), hechos = 0, red = 0, faltan = 0, pesados = 0, n = 0;
@@ -335,13 +337,63 @@ legend{float:left;width:100%;padding:0;margin-bottom:10px;font-size:14px;font-we
       var m;
       if (red) m = "Se guardaron " + hechos + " de " + lista.length + " archivos. Falló la conexión: revisa tu internet y pulsa el botón otra vez.";
       else if (faltan) m = "Se guardaron " + hechos + " de " + lista.length + " archivos. " + faltan + " no está(n) en el sitio (revisa la carpeta recursos).";
-      else if (pesados) m = "Listo: se guardaron los archivos livianos. " + pesados + " video(s) pesan más de 20 MB; pulsa el botón si quieres guardarlos también.";
+      else if (pesados) m = "Listo: se guardaron los archivos livianos. " + pesados + " archivo(s) pesan más de " + Math.round(MAX_AUTO / 1048576) + " MB; pulsa el botón si quieres guardarlos también.";
       else m = "Listo: esta ruta ya se puede abrir sin internet en este dispositivo.";
       if (!red && !faltan && !pesados) guardadaLlave = llaveRuta();
       mostrarGuardar(m);
     });
   }
   function guardarManual() { guardarRuta(false); }
+
+  // Al abrir la página con internet, se guardan en segundo plano los PDF y videos livianos de TODAS las rutas
+  // (uno por uno, sin frenar la página), para que luego funcione sin internet aunque no se haya abierto la ruta.
+  // También se guardan los videos (los últimos de la lista); esto puede tardar unos minutos la primera vez.
+  var textoTodo = "", todoEnCurso = false;
+  function mostrarTodo(t) {
+    textoTodo = t;
+    var e = document.getElementById("estadoTodo"); if (e) e.textContent = t;
+  }
+  function todosLosArchivos() {
+    var s = {};
+    Object.keys(datos.rutas).forEach(function (k) { archivosLocales(datos.rutas[k]).forEach(function (u) { s[u] = 1; }); });
+    return Object.keys(s).sort(function (a, b) {                // primero los PDF, al final los videos
+      var va = /\.mp4$/i.test(a) ? 1 : 0, vb = /\.mp4$/i.test(b) ? 1 : 0;
+      return va - vb || (a < b ? -1 : a > b ? 1 : 0);
+    });
+  }
+  function guardarTodo() {
+    if (todoEnCurso || DESDE_ARCHIVO || !datos || !window.caches || !navigator.onLine) return;
+    var lista = todosLosArchivos(); if (!lista.length) return;
+    todoEnCurso = true;
+    var listos = 0, red = 0, faltan = 0, pesados = 0;
+    mostrarTodo("Guardando archivos para usar sin internet… 0 de " + lista.length + ". Deja la página abierta; los videos pueden tardar.");
+    caches.open(CACHE).then(function (c) {
+      return lista.reduce(function (p, u) {
+        return p.then(function () {
+          var abs = url(u);
+          return c.match(abs).then(function (ya) {
+            if (ya) { listos++; return; }
+            return fetch(abs).then(function (res) {
+              if (!res.ok) { faltan++; return; }
+              if (Number(res.headers.get("content-length") || 0) > MAX_AUTO) { pesados++; if (res.body) res.body.cancel(); return; }
+              return c.put(abs, res).then(function () { listos++; });
+            });
+          }).catch(function () { red++; }).then(function () {
+            mostrarTodo("Guardando archivos para usar sin internet… " + (listos + faltan + pesados + red) + " de " + lista.length + ". Deja la página abierta; los videos pueden tardar.");
+          });
+        });
+      }, Promise.resolve());
+    }).catch(function () { red++; }).then(function () {
+      todoEnCurso = false;
+      var m;
+      if (red) m = "Se guardaron " + listos + " de " + lista.length + " archivos. La descarga se interrumpió; seguirá la próxima vez que abras la página con internet.";
+      else if (faltan) m = "Se guardaron " + listos + " de " + lista.length + " archivos. " + faltan + " no está(n) en el sitio (revisa la carpeta recursos).";
+      else if (pesados) m = "Se guardaron " + listos + " de " + lista.length + " archivos. " + pesados + " pesan demasiado para guardarse solos; ábrelos desde Mi ruta y pulsa el botón de guardar.";
+      else m = "Listo: la página y todos sus archivos ya están guardados; puedes usarla sin internet en este dispositivo.";
+      mostrarTodo(m);
+      if (document.getElementById("btnGuardar")) guardarRuta(true);   // actualiza el aviso de "Mi ruta" si está abierta
+    });
+  }
 
   // ----- pantalla -----
   var VISTAS = { inicio: vistaInicio, cuestionario: vistaCuestionario, ruta: vistaRuta };
@@ -367,6 +419,7 @@ legend{float:left;width:100%;padding:0;margin-bottom:10px;font-size:14px;font-we
       if (!DESDE_ARCHIVO && navigator.onLine && datos && guardadaLlave !== llaveRuta()) guardarRuta(true);
       else if (!navigator.onLine && !textoGuardar) mostrarGuardar("Sin conexión: se usan los archivos que ya estaban guardados.");
     }
+    var tt = document.getElementById("estadoTodo"); if (tt) tt.textContent = textoTodo;
     var rr = document.getElementById("reiniciar"); if (rr) rr.addEventListener("click", function () {
       estado.tieneRuta = false; PREGUNTAS.forEach(function (p) { estado.respuestas[p[0]] = OPCIONES[p[0]][0]; }); guardarLocal();
     });
@@ -376,7 +429,7 @@ legend{float:left;width:100%;padding:0;margin-bottom:10px;font-size:14px;font-we
     render(); window.scrollTo(0, 0);
     if (actual() !== ultima) { ultima = actual(); el.focus({ preventScroll: true }); }
   });
-  window.addEventListener("online", render);
+  window.addEventListener("online", function () { render(); setTimeout(guardarTodo, 800); });
   window.addEventListener("offline", render);
 
   leerLocal();
