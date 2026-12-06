@@ -1,7 +1,7 @@
 /* sw.js - Actualización independiente (solo SV): conserva caché v9,
    corrige rutas /Prototipo/recursos/ al vuelo y precarga PDFs + videos MP4. */
 const SW_REVISION = "2026-12-05-v11";
-const CACHE = "mi-ruta-gh-v9";                  // mantiene compatibilidad con index.html
+const CACHE = "mi-ruta-gh-v10";                  // mantiene compatibilidad con index.html
 const BASE = new URL("./", self.location.href).href;
 
 const INICIO = [BASE, BASE + "index.html", BASE + "rutas.json"];
