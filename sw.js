@@ -10,7 +10,7 @@ const PDFS = [
   "R1.pdf", "R2.pdf", "R3.pdf", "R4.pdf", "R5.pdf",
   "R6.pdf", "R7.pdf", "R8.pdf", "R9.pdf", "R10.pdf", "R10_extra.pdf",
   "R11.pdf", "R12.pdf", "R13.pdf", "R14.pdf", "R15.pdf",
-  "R16.pdf", "R17.pdf", "R17_extra.pdf", "R18.pdf", "R19.pdf", "R20.pdf"
+  "R16.pdf", "R17.pdf", "R17_extra.pdf", "R18.pdf", "R19.pdf","R20.pdf"
 ].map((archivo) => BASE + "recursos/" + archivo);
 
 const VIDEOS = [
