@@ -92,7 +92,7 @@ legend{float:left;width:100%;padding:0;margin-bottom:10px;font-size:14px;font-we
 .rec h3{margin:0;font-size:16px;line-height:1.35;font-weight:700}
 .rec .gr{margin-top:10px;font-size:13px;font-weight:500;color:var(--morado)}
 .rec .tx{margin-top:8px;font-size:12px;line-height:1.5;color:var(--suave)}
-.rec .tx.c{display:-webkit-box;-webkit-line-clamp:3;line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.rec .tx.c{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .rec .tx.d{color:var(--texto)}
 .rec .tx.s{color:#6a5a7b}
 .rec .btn{margin-top:12px;height:48px;font-size:14px}
@@ -145,7 +145,7 @@ legend{float:left;width:100%;padding:0;margin-bottom:10px;font-size:14px;font-we
 <script>
 "use strict";
 (function () {
-  var CACHE = "mi-ruta-gh-v10";               // debe ser igual al de sw.js
+  var CACHE = "mi-ruta-gh-v2";               // debe ser igual al de sw.js (si cambias el número aquí, cámbialo también en sw.js)
   var OPCIONES = {
     objetivo:     ["Programar desde cero", "Python", "Programación por bloques", "Proyectos con micro:bit"],
     conocimiento: ["Nada", "Algo", "Bastante"],
@@ -182,10 +182,24 @@ legend{float:left;width:100%;padding:0;margin-bottom:10px;font-size:14px;font-we
     });
   }
   // Los enlaces que empiezan por "/" (por ejemplo /recursos/R1.pdf) se arman desde la carpeta donde está esta página
-  function url(u) { return u && u.charAt(0) === "/" ? new URL(u.slice(1), document.baseURI).href : u; }
-  function esLocal(u) { return u && u.indexOf("/recursos/") === 0; }
+  // (si algún enlace viene como /Prototipo/recursos/..., se corrige a /recursos/...)
+  function url(u) {
+    if (u && u.indexOf("/Prototipo/recursos/") === 0) u = u.slice(10);
+    return u && u.charAt(0) === "/" ? new URL(u.slice(1), document.baseURI).href : u;
+  }
+  function esLocal(u) { return u && (u.indexOf("/recursos/") === 0 || u.indexOf("/Prototipo/recursos/") === 0); }
 
+  var DESDE_ARCHIVO = location.protocol === "file:";   // paquete "sin internet": se abre con doble clic en index.html
   function cargarRutas() {
+    if (DESDE_ARCHIVO) {
+      return new Promise(function (listo) {
+        var sc = document.createElement("script");
+        sc.src = "rutas.js";
+        sc.onload = function () { datos = window.RUTAS_DATA || null; errorDatos = !datos; render(); listo(); };
+        sc.onerror = function () { errorDatos = true; render(); listo(); };
+        document.head.appendChild(sc);
+      });
+    }
     return fetch("rutas.json").then(function (r) {
       if (!r.ok) throw new Error("HTTP " + r.status);
       return r.json();
@@ -264,8 +278,8 @@ legend{float:left;width:100%;padding:0;margin-bottom:10px;font-size:14px;font-we
       }).join("") + "</ul>" +
       '<section class="resumen"><h2>Resumen de tu ruta</h2><p class="a">' + ruta.recursos.length + " recursos · Objetivo: " + esc(estado.respuestas.objetivo) + "</p>" +
       '<p class="b">' + esc(ruta.titulo_ruta) + ". " + esc(ruta.modo_sugerido) + "</p>" +
-      '<div class="guardar" id="guardar"><b>¿Vas a estudiar sin internet?</b><br>Guarda esta ruta en este dispositivo y los archivos se abrirán sin conexión.<br>' +
-      '<button type="button" class="btn" id="btnGuardar">Guardar esta ruta para usarla sin internet</button><div id="estadoGuardar" role="status"></div></div>' +
+      (DESDE_ARCHIVO ? "" : '<div class="guardar" id="guardar"><b>¿Vas a estudiar sin internet?</b><br>Guarda esta ruta en este dispositivo y los archivos se abrirán sin conexión.<br>' +
+      '<button type="button" class="btn" id="btnGuardar">Guardar esta ruta para usarla sin internet</button><div id="estadoGuardar" role="status"></div></div>') +
       '<div class="acciones" style="margin-top:22px"><a class="btn" id="reiniciar" href="#/">Volver a empezar</a></div></section>';
       estado.tieneRuta = true; guardarLocal();
     }
@@ -283,28 +297,51 @@ legend{float:left;width:100%;padding:0;margin-bottom:10px;font-size:14px;font-we
     });
     return Object.keys(s);
   }
-  function guardarRuta() {
-    var ruta = buscarRuta(), est = document.getElementById("estadoGuardar"), btn = document.getElementById("btnGuardar");
-    if (!ruta || !window.caches) { est.textContent = "Este navegador no permite guardar archivos. Prueba con Chrome, Edge o Firefox."; return; }
-    var lista = archivosLocales(ruta), hechos = 0, fallos = 0;
-    btn.disabled = true;
+  // Al mostrar una ruta con internet, sus archivos se guardan solos en este dispositivo.
+  // En modo automático no se bajan archivos de más de 20 MB (videos): esos quedan para el botón.
+  var MAX_AUTO = 20 * 1024 * 1024, textoGuardar = "", guardadaLlave = "", guardando = false;
+  function llaveRuta() {
+    var c = datos && datos.claves, r = estado.respuestas;
+    return c ? [c.objetivo[r.objetivo], c.conocimiento[r.conocimiento], c.dispositivo[r.dispositivo], c.internet[r.internet]].join("|") : "";
+  }
+  function mostrarGuardar(t) {
+    textoGuardar = t;
+    var e = document.getElementById("estadoGuardar"); if (e) e.textContent = t;
+  }
+  function guardarRuta(auto) {
+    var ruta = buscarRuta(); if (!ruta || guardando) return;
+    var btn = document.getElementById("btnGuardar");
+    if (!window.caches) { mostrarGuardar("Este navegador no permite guardar archivos. Prueba con Chrome, Edge o Firefox."); return; }
+    var lista = archivosLocales(ruta), hechos = 0, red = 0, faltan = 0, pesados = 0, n = 0;
+    if (!lista.length) { mostrarGuardar("Los recursos de esta ruta se abren desde internet; no hay archivos para guardar."); return; }
+    guardando = true; if (btn) btn.disabled = true;
     caches.open(CACHE).then(function (c) {
       return lista.reduce(function (p, u) {
         return p.then(function () {
-          est.textContent = "Guardando " + (hechos + fallos + 1) + " de " + lista.length + "…";
-          return fetch(url(u), { cache: "reload" }).then(function (res) {
-            if (!res.ok) throw 0;
-            return c.put(url(u), res).then(function () { hechos++; });
-          }).catch(function () { fallos++; });
+          n++; mostrarGuardar((auto ? "Guardando tu ruta para usarla sin internet… " : "Guardando ") + n + " de " + lista.length + "…");
+          var abs = url(u);
+          return c.match(abs).then(function (ya) {
+            if (ya && auto) { hechos++; return; }                 // ya estaba guardado
+            return fetch(abs, { cache: "reload" }).then(function (res) {
+              if (!res.ok) { faltan++; return; }                  // el archivo no está en el sitio
+              if (auto && Number(res.headers.get("content-length") || 0) > MAX_AUTO) { pesados++; if (res.body) res.body.cancel(); return; }
+              return c.put(abs, res).then(function () { hechos++; });
+            });
+          }).catch(function () { red++; });
         });
       }, Promise.resolve());
     }).then(function () {
-      btn.disabled = false;
-      est.textContent = fallos
-        ? "Se guardaron " + hechos + " de " + lista.length + " archivos. Revisa tu conexión e inténtalo otra vez."
-        : "Listo: esta ruta ya se puede abrir sin internet en este dispositivo.";
+      guardando = false; if (btn) btn.disabled = false;
+      var m;
+      if (red) m = "Se guardaron " + hechos + " de " + lista.length + " archivos. Falló la conexión: revisa tu internet y pulsa el botón otra vez.";
+      else if (faltan) m = "Se guardaron " + hechos + " de " + lista.length + " archivos. " + faltan + " no está(n) en el sitio (revisa la carpeta recursos).";
+      else if (pesados) m = "Listo: se guardaron los archivos livianos. " + pesados + " video(s) pesan más de 20 MB; pulsa el botón si quieres guardarlos también.";
+      else m = "Listo: esta ruta ya se puede abrir sin internet en este dispositivo.";
+      if (!red && !faltan && !pesados) guardadaLlave = llaveRuta();
+      mostrarGuardar(m);
     });
   }
+  function guardarManual() { guardarRuta(false); }
 
   // ----- pantalla -----
   var VISTAS = { inicio: vistaInicio, cuestionario: vistaCuestionario, ruta: vistaRuta };
@@ -314,7 +351,7 @@ legend{float:left;width:100%;padding:0;margin-bottom:10px;font-size:14px;font-we
   }
   function render() {
     var v = actual();
-    el.innerHTML = '<div class="aviso' + (navigator.onLine ? "" : " on") + '" id="aviso">Sin conexión: estás usando la copia guardada en este dispositivo.</div>' + VISTAS[v]();
+    el.innerHTML = '<div class="aviso' + (navigator.onLine || DESDE_ARCHIVO ? "" : " on") + '" id="aviso">Sin conexión: estás usando la copia guardada en este dispositivo.</div>' + VISTAS[v]();
     Array.prototype.forEach.call(document.querySelectorAll(".side nav a"), function (a) {
       if (a.getAttribute("data-r") === v) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
     });
@@ -324,7 +361,12 @@ legend{float:left;width:100%;padding:0;margin-bottom:10px;font-size:14px;font-we
       estado.respuestas[e.target.name] = e.target.value; guardarLocal();
       var p = document.querySelector(".perfil"); if (p) p.outerHTML = perfil("cuestionario");
     });
-    var b = document.getElementById("btnGuardar"); if (b) b.addEventListener("click", guardarRuta);
+    var b = document.getElementById("btnGuardar"); if (b) b.addEventListener("click", guardarManual);
+    if (b) {
+      var e = document.getElementById("estadoGuardar"); if (e) e.textContent = textoGuardar;
+      if (!DESDE_ARCHIVO && navigator.onLine && datos && guardadaLlave !== llaveRuta()) guardarRuta(true);
+      else if (!navigator.onLine && !textoGuardar) mostrarGuardar("Sin conexión: se usan los archivos que ya estaban guardados.");
+    }
     var rr = document.getElementById("reiniciar"); if (rr) rr.addEventListener("click", function () {
       estado.tieneRuta = false; PREGUNTAS.forEach(function (p) { estado.respuestas[p[0]] = OPCIONES[p[0]][0]; }); guardarLocal();
     });
