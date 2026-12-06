@@ -1,7 +1,7 @@
-/* sw.js - Prioridad de precarga para videos MP4 y respuesta instantánea
-   en RAM (< 1 ms) para reproducción y adelanto sin conexión. */
-const SW_REV = "2026-12-05-video-turbo";
-const CACHE = "mi-ruta-gh-v12"; // conserva tus 24 entradas ya guardadas
+/* sw.js - v14: limpia cachés previas, precarga rápida en 6 hilos,
+   prioriza videos MP4 y sirve PDFs/videos desde RAM (< 1 ms) sin conexión. */
+const VERSION = "v14";
+const CACHE = "mi-ruta-gh-" + VERSION;
 const BASE = new URL("./", self.location.href).href;
 
 const INICIO = [BASE, BASE + "index.html", BASE + "rutas.json"];
@@ -17,14 +17,18 @@ const PDFS = [
   "R16.pdf", "R17.pdf", "R17_extra.pdf", "R18.pdf", "R19.pdf", "R20.pdf"
 ].map((f) => BASE + "recursos/" + f);
 
-// Videos primero para garantizar disponibilidad offline inmediata
-const RECURSOS = [...VIDEOS, ...PDFS];
+// Intercala videos al inicio para tenerlos listos rápido sin retrasar el resto
+const RECURSOS = [
+  VIDEOS[0], ...PDFS.slice(0, 4),
+  VIDEOS[1], ...PDFS.slice(4, 10),
+  VIDEOS[2], ...PDFS.slice(10)
+];
 
 let descargasUsuario = 0;
 let controladorPrecarga = null;
 const descargasEnCurso = new Set();
 
-// Caché en RAM: conserva los 3 videos (~34 MB) + hasta 3 PDF recientes
+// Buffers en RAM para los últimos 6 archivos abiertos (lectura < 1 ms y rangos 206 fluidos)
 const memoriaBuffers = new Map();
 const promesasLectura = new Map();
 
@@ -55,40 +59,38 @@ async function obtenerBuffer(clave, guardado) {
   return promesa;
 }
 
-// Precalienta los 3 videos MP4 en RAM apenas estén en Cache Storage
-async function precalentarVideosEnRAM() {
+async function precalentarVideos() {
   const c = await caches.open(CACHE);
   await Promise.all(VIDEOS.map(async (u) => {
     try {
-      const guardado = await c.match(u);
-      if (guardado) await obtenerBuffer(u, guardado);
+      const g = await c.match(u);
+      if (g) await obtenerBuffer(u, g);
     } catch (e) {}
   }));
 }
 
-const esperarLibre = () => new Promise((resolve) => {
+const esperarTurno = () => new Promise((resolve) => {
   const id = setInterval(() => {
     if (descargasUsuario === 0) { clearInterval(id); resolve(); }
-  }, 60);
+  }, 50);
 });
 
-async function precargarPendientes() {
+async function precargarRapido() {
   const c = await caches.open(CACHE);
   const existentes = new Set((await c.keys()).map((r) => r.url));
   const pendientes = RECURSOS.filter((u) => !existentes.has(u));
-
   if (!pendientes.length) {
-    await precalentarVideosEnRAM();
+    await precalentarVideos();
     return;
   }
 
   let cursor = 0;
   const CONCURRENCIA = 6;
 
-  async function trabajador() {
+  async function hilo() {
     while (cursor < pendientes.length) {
       if (descargasUsuario > 0) {
-        await esperarLibre();
+        await esperarTurno();
         continue;
       }
       const idx = cursor++;
@@ -118,19 +120,19 @@ async function precargarPendientes() {
 
   while (cursor < pendientes.length) {
     if (descargasUsuario > 0) {
-      await esperarLibre();
+      await esperarTurno();
       continue;
     }
     controladorPrecarga = new AbortController();
     const pool = Array.from(
       { length: Math.min(CONCURRENCIA, pendientes.length - cursor) },
-      () => trabajador()
+      () => hilo()
     );
     await Promise.all(pool);
     controladorPrecarga = null;
   }
 
-  await precalentarVideosEnRAM();
+  await precalentarVideos();
 }
 
 self.addEventListener("install", (event) => {
@@ -148,16 +150,17 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
+    // Borra cualquier caché anterior de la app (v12, v11, etc.)
     const claves = await caches.keys();
     await Promise.all(
       claves.filter((k) => k.startsWith("mi-ruta-gh-") && k !== CACHE).map((k) => caches.delete(k))
     );
     await self.clients.claim();
-    precargarPendientes();
+    precargarRapido();
   })());
 });
 
-async function responderDesdeRAM(req, clave, guardado, tipo) {
+async function responderRAM(req, clave, guardado, tipo) {
   const buf = await obtenerBuffer(clave, guardado);
   const total = buf.byteLength;
   const rangeHeader = req.headers.get("range");
@@ -233,7 +236,7 @@ self.addEventListener("fetch", (event) => {
         : (esVideo ? "video/mp4" : "application/octet-stream");
 
       if (guardado) {
-        return responderDesdeRAM(req, clave, guardado, tipo);
+        return responderRAM(req, clave, guardado, tipo);
       }
 
       descargasUsuario++;
@@ -261,7 +264,7 @@ self.addEventListener("fetch", (event) => {
         const res = await fetch(clave);
         if (res && res.status === 200) {
           await cache.put(clave, res.clone());
-          return responderDesdeRAM(req, clave, res, tipo);
+          return responderRAM(req, clave, res, tipo);
         }
         return res;
       } catch (e) {
